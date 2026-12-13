@@ -86,6 +86,7 @@ _EVENT_TYPES = {
     "combat.stride": {"encounter.act", "encounter.use_ready"},
     "combat.step": {"encounter.act", "encounter.use_ready"},
     "combat.raise_shield": {"encounter.act", "encounter.use_ready"},
+    "combat.strike": {"combat.strike", "combat.reactive_shield_strike"},
 }
 
 

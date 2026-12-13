@@ -29,6 +29,7 @@ from ttrpg_engine.rulesets.pf2e.checks import (
     PF2E_REMASTER_RULES_VERSION,
     resolve_pf2e_check,
 )
+from ttrpg_engine.rulesets.pf2e.checks.resolver import retarget_pf2e_check
 from ttrpg_engine.storage.sqlite import SQLiteRepository, Transaction
 
 from .model import (
@@ -44,7 +45,8 @@ from .model import (
 
 STRIKE = "combat.strike"
 TURN_SEQUENCE = "combat.turn_sequence"
-RECEIPT_ATTACKS = {STRIKE: RULES_SOURCE}
+REACTIVE_SHIELD_STRIKE = "combat.reactive_shield_strike"
+RECEIPT_ATTACKS = {STRIKE: RULES_SOURCE, REACTIVE_SHIELD_STRIKE: RULES_SOURCE}
 COMBAT_ACTIONS = RECEIPT_ATTACKS | {TURN_SEQUENCE: ENCOUNTER_SOURCE}
 RAISE_SHIELD = "combat.raise_shield"
 SWORD_CRITICAL_EFFECT = "sword-off-guard"
@@ -52,6 +54,7 @@ MOVE = frozenset({"combat.stride", "combat.step"})
 ATTACK_ACTIONS = frozenset({"combat.strike", "strike", "grapple", "shove", "trip",
                             "disarm", "escape", "reposition"})
 COVER_AC = {Cover.NONE: 0, Cover.LESSER: 1, Cover.STANDARD: 2, Cover.GREATER: 4}
+HIT = frozenset({"success", "critical_success"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,9 +197,76 @@ def _economy(state: CombatState, event: EventEnvelope) -> CombatState:
                    fighters=fighters, sword_off_guard=off_guard, previous_action=previous_action)
 
 
+def _require_reactive_shield(
+    state: CombatState, attacker_id: str, defender_id: str,
+) -> None:
+    defender = state.fighter(defender_id)
+    encounter = state.encounter
+    assert encounter is not None
+    combatant = encounter.combatant(defender_id)
+    attacker = encounter.combatant(attacker_id)
+    shield = defender.shield
+    require(
+        defender.reactive_shield and defender.hp > 0 and not defender.shield_raised
+        and shield is not None and not shield.broken and not shield.destroyed
+        and combatant.reaction and combatant.participant.enemy != attacker.participant.enemy,
+        "Reactive Shield unavailable",
+    )
+
+
+def _strike_dc(
+    state: CombatState, attacker_id: str, defender_id: str, *, reactive: bool = False,
+) -> int:
+    target = state.fighter(defender_id)
+    cover = state.grid.cover(state.grid.positions[attacker_id], state.grid.positions[defender_id])
+    return max(0, target.defense.ac + max(
+        COVER_AC[cover], target.shield_ac_bonus if reactive or target.usable_raised_shield else 0,
+    ) - 2 * _is_off_guard(state, defender_id, target))
+
+
+def _is_off_guard(state: CombatState, target_id: str, target: Fighter) -> bool:
+    return "off-guard" in target.conditions or any(
+        affected == target_id for affected, _ in state.sword_off_guard
+    )
+
+
+def _replay_reactive_shield(
+    state: CombatState, event: EventEnvelope, receipt: Mapping[str, Any], target_id: str,
+) -> bool:
+    reaction = receipt.get("reactive_shield")
+    if event.event_type != REACTIVE_SHIELD_STRIKE:
+        require(reaction is None, "unexpected Reactive Shield receipt")
+        return False
+    _require_reactive_shield(state, event.actor_id, target_id)
+    require(isinstance(reaction, Mapping) and reaction.get("actor_id") == target_id
+            and type(reaction.get("applied")) is bool and not receipt["shield_block"],
+            "invalid Reactive Shield receipt")
+    assert isinstance(reaction, Mapping)
+    before, attack = reaction.get("trigger_attack"), receipt.get("attack")
+    require(isinstance(before, Mapping) and isinstance(attack, Mapping),
+            "invalid Reactive Shield check evidence")
+    assert isinstance(before, Mapping) and isinstance(attack, Mapping)
+    degree = before.get("final_degree")
+    require(degree in ("success", "critical_success", "failure", "critical_failure"),
+            "invalid Reactive Shield trigger result")
+    applied = degree in ("success", "critical_success")
+    require(
+        reaction["applied"] is applied
+        and (applied or before == attack)
+        and before.get("dc") == _strike_dc(state, event.actor_id, target_id)
+        and attack.get("dc") == _strike_dc(state, event.actor_id, target_id, reactive=applied)
+        and all(before.get(key) == attack.get(key) for key in (
+            "selected_die", "raw_draws", "total", "breakdown", "fortune_mode",
+        )),
+        "invalid Reactive Shield check evidence",
+    )
+    return applied
+
+
 def _apply_strike(state: CombatState, event: EventEnvelope, receipt: Mapping[str, Any]) -> CombatState:
     target_id = event.payload["target_id"]
     target = state.fighter(target_id)
+    reactive_shield = _replay_reactive_shield(state, event, receipt, target_id)
     raw_damage = receipt["damage"]
     components = tuple((line["damage_type"], line["amount"]) for line in raw_damage)
     damage = mitigate_damage(components, target.defense)
@@ -205,6 +275,11 @@ def _apply_strike(state: CombatState, event: EventEnvelope, receipt: Mapping[str
     inner = _strike_economy(event)
     state = _economy(state, inner)
     encounter = state.encounter
+    if reactive_shield:
+        assert encounter is not None
+        combatant = encounter.combatant(target_id)
+        encounter = encounter._with_combatant(replace(combatant, reaction=False))
+        target = replace(target, shield_raised=True)
     if (receipt["shield_block"] and shield is not None and target.usable_raised_shield
             and any(damage.get(kind, 0) > 0 for kind in PHYSICAL)):
         require(encounter is not None and encounter.combatant(target_id).reaction,
@@ -416,17 +491,23 @@ def _require_melee_target(grid: GridMap, source: Cell, target: Cell, reach: int)
 
 def strike(
     repository: SQLiteRepository, command: Command, access: ActorAccess, battlefield: Battlefield,
-    *, shield_block_actor: str | None = None, pending: tuple[EventEnvelope, ...] = (),
+    *, shield_block_actor: str | None = None, reactive_shield_actor: str | None = None,
+    pending: tuple[EventEnvelope, ...] = (),
 ) -> dict[str, Any]:
-    """Commit an approved weapon Strike and its effects atomically."""
+    """Commit an approved melee Strike and any pre-authorized defender reaction.
+
+    Reactive Shield is only spent if the original check hits. This trusted
+    entry point does not solicit a new decision or accept player reaction input.
+    """
     _require_gm(command, access)
     return _resolve_attack(repository, command, battlefield, shield_block_actor=shield_block_actor,
-                           pending=pending)
+                           reactive_shield_actor=reactive_shield_actor, pending=pending)
 
 
 def _resolve_attack(
     repository: SQLiteRepository, command: Command, battlefield: Battlefield,
-    *, shield_block_actor: str | None = None, pending: tuple[EventEnvelope, ...] = (),
+    *, shield_block_actor: str | None = None, reactive_shield_actor: str | None = None,
+    pending: tuple[EventEnvelope, ...] = (),
 ) -> dict[str, Any]:
     """Internal mechanics after GM authorization or bounded runtime ownership checks."""
     keys = {"encounter_id", "weapon_id", "ready_trigger_id"}
@@ -438,14 +519,19 @@ def _resolve_attack(
             or trigger_id is not None and not _id(trigger_id)):
         raise ContractError(ErrorCode.INVALID_COMMAND, "invalid Strike declaration")
     require(len(pending) <= 20, "too many pending transitions")
-    if shield_block_actor is not None and shield_block_actor != target_id:
+    if any(actor is not None and actor != target_id
+           for actor in (shield_block_actor, reactive_shield_actor)):
         raise ContractError(ErrorCode.FORBIDDEN, "shield response requires the defender")
-    reservation = Command.from_mapping(command.to_mapping() | {
-        "parameters": params | {
-            "shield_block_actor": shield_block_actor,
-            "pending_events": [event.event_hash() for event in pending],
-        },
-    })
+    if shield_block_actor is not None and reactive_shield_actor is not None:
+        raise ContractError(ErrorCode.INVALID_COMMAND, "choose one shield reaction")
+    reservation_params = params | {
+        "shield_block_actor": shield_block_actor,
+        "pending_events": [event.event_hash() for event in pending],
+    }
+    # Preserve existing exact retry fingerprints for ordinary Strikes.
+    if reactive_shield_actor is not None:
+        reservation_params["reactive_shield_actor"] = reactive_shield_actor
+    reservation = Command.from_mapping(command.to_mapping() | {"parameters": reservation_params})
     with repository.transaction() as tx:
         previous = tx.reserve(reservation)
         if previous is not None:
@@ -471,17 +557,24 @@ def _resolve_attack(
                     and state.encounter is not None and state.encounter.combatant(target_id).reaction,
                     "shield response unavailable")
 
-        cover = grid.cover(source, target)
-        shield_ac = defender.shield_ac_bonus if defender.usable_raised_shield else 0
-        off_guard = ("off-guard" in defender.conditions
-                     or any(target == target_id for target, _ in state.sword_off_guard))
-        dc = max(0, defender.defense.ac + max(COVER_AC[cover], shield_ac) - 2 * off_guard)
+        if reactive_shield_actor is not None:
+            _require_reactive_shield(state, actor_id, target_id)
+        off_guard = _is_off_guard(state, target_id, defender)
+        dc = _strike_dc(state, actor_id, target_id)
         # Ready ends the turn and retains the attack count until the next turn starts.
         penalty = multiple_attack_penalty(state.attacks.get(actor_id, 0), weapon.agile)
         check = resolve_pf2e_check(dc=dc, base_modifier=weapon.attack_modifier + penalty)
+        reaction = None
+        if reactive_shield_actor is not None:
+            applied = check.final_degree in HIT
+            reaction = {"actor_id": target_id, "applied": applied, "trigger_attack": asdict(check)}
+            if applied:
+                check = retarget_pf2e_check(
+                    check, dc=_strike_dc(state, actor_id, target_id, reactive=True),
+                )
         critical = check.final_degree == "critical_success"
         damage: list[dict[str, Any]] = []
-        if check.final_degree in ("success", "critical_success"):
+        if check.final_degree in HIT:
             for index, component in enumerate(weapon.damage):
                 if component.trigger is DamageTrigger.CRITICAL and not critical:
                     continue
@@ -502,21 +595,28 @@ def _resolve_attack(
         }
         payload = {"encounter_id": params["encounter_id"], "target_id": target_id,
                    "weapon_id": params["weapon_id"]}
-        return _commit_combat(tx, reservation, state, economy, history, pending, payload, resolution)
+        event_type = None
+        if reaction is not None:
+            resolution["reactive_shield"] = reaction
+            # Older engines reject this event instead of silently losing the raised shield.
+            event_type = REACTIVE_SHIELD_STRIKE
+        return _commit_combat(tx, reservation, state, economy, history, pending, payload,
+                              resolution, event_type=event_type)
 
 
 def _commit_combat(
     tx: Transaction, reservation: Command, state: CombatState, economy: EventEnvelope,
     history: tuple[EventEnvelope, ...], pending: tuple[EventEnvelope, ...],
-    payload: dict[str, Any], resolution: dict[str, Any],
+    payload: dict[str, Any], resolution: dict[str, Any], *, event_type: str | None = None,
 ) -> dict[str, Any]:
     deterministic = reservation.action == TURN_SEQUENCE
+    event_type = event_type or reservation.action
     if deterministic:
         payload = payload | {"resolution": resolution}
     event = replace(
-        economy, event_type=reservation.action, receipt_id=None if deterministic else uuid4().hex,
+        economy, event_type=event_type, receipt_id=None if deterministic else uuid4().hex,
         sequence=reservation.expected_revision + 1, actor_id=reservation.actor_id,
-        rules_source=COMBAT_ACTIONS[reservation.action],
+        rules_source=COMBAT_ACTIONS[event_type],
         causation_id=economy.causation_id if any(e.event_id == economy.causation_id for e in history) else None,
         payload=payload | {
             "economy": economy.payload, "economy_operation": str(economy.event_type),

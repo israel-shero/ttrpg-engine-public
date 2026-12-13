@@ -51,8 +51,9 @@ works by Paizo Inc., including applicable publisher errata.
   Radney-MacFarland, Jessica Redekop, Mikhail Rekun, Alex Riggs, David N.
   Ross, Michael Sayre, Mark Seifter, Owen K.C. Stephens, Jason Tondro,
   Clark Valentine, Andrew White, Landon Winkler, and Tonya Woldridge.
-  The Acrobat pilot adapts selected feat mechanics, not descriptive text
-  or the mixed-source Archives of Nethys archetype listing.
+  The Acrobat and Bastion pilots adapt selected feat mechanics from pp. 183
+  and 187, not descriptive text or mixed-source archetype listings. Bastion's
+  granted Reactive Shield is sourced separately from Player Core, p. 140.
 
 [Player Core](https://store.paizo.com/pathfinder-player-core-pdf/) ·
 [GM Core](https://store.paizo.com/pathfinder-gm-core-pdf/) ·

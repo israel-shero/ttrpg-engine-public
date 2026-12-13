@@ -14,7 +14,8 @@ Original software is available under the Apache License 2.0. The Remaster
 rules profile includes ORC Licensed Material; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
 This edition includes supported Remaster checks, ordinary melee combat,
-magic, exploration and persistence, plus an opt-in [Acrobat pilot](docs/acrobat-pilot.md).
+magic, exploration and persistence, plus opt-in [Acrobat](docs/acrobat-pilot.md)
+and [Bastion](docs/bastion-pilot.md) pilots.
 Older rule modules and their matching
 rehearsals are withheld. Start with a synthetic campaign; do not import a
 private campaign database into this release preview.
