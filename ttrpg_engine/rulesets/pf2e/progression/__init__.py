@@ -156,6 +156,24 @@ def _satisfied(requirement: Prerequisite, facts: BuildFacts, owned: Collection[s
 
 
 @dataclass(frozen=True, slots=True)
+class SkillRankFloor:
+    """A proficiency granted by an owned feature, not a stacking bonus."""
+
+    skill: str
+    minimum_level: int
+    rank: Proficiency
+
+    def __post_init__(self) -> None:
+        _level(self.minimum_level)
+        if (
+            not _valid_id(self.skill)
+            or not isinstance(self.rank, Proficiency)
+            or self.rank is Proficiency.UNTRAINED
+        ):
+            raise ValueError("invalid skill rank floor")
+
+
+@dataclass(frozen=True, slots=True)
 class Feature:
     """Versioned catalog capability. Kinds can overlap for feats with multiple traits."""
 
@@ -164,6 +182,9 @@ class Feature:
     minimum_level: int = 1
     prerequisite: Prerequisite = AllOf()
     repeatable: bool = False
+    archetype_id: str | None = None
+    dedication: bool = False
+    skill_rank_floors: tuple[SkillRankFloor, ...] = ()
 
     def __post_init__(self) -> None:
         _level(self.minimum_level)
@@ -173,6 +194,18 @@ class Feature:
             raise ValueError("class features cannot also be feats")
         if self.source.edition != PLAYER_CORE.edition or type(self.repeatable) is not bool:
             raise ValueError("invalid feature edition or repeatability")
+        if type(self.dedication) is not bool or (
+            self.dedication and (self.archetype_id is None or self.repeatable)
+        ):
+            raise ValueError("invalid dedication metadata")
+        if self.archetype_id is not None and (
+            not _valid_id(self.archetype_id) or FeatureKind.ARCHETYPE_FEAT not in self.kinds
+        ):
+            raise ValueError("invalid archetype metadata")
+        if any(not isinstance(floor, SkillRankFloor) for floor in self.skill_rank_floors):
+            raise ValueError("invalid skill rank floor")
+        _unique(((floor.skill, floor.minimum_level) for floor in self.skill_rank_floors),
+                "skill rank floor")
 
     @property
     def ref(self) -> FeatureRef:
@@ -335,11 +368,12 @@ class Progression:
         slots = {slot.slot_id: slot for slot in self.slots(level)}
         if slot_id not in slots or any(choice.slot_id == slot_id for choice in prior_choices):
             raise ValueError(f"unavailable choice slot: {slot_id}")
-        facts = self._plan(level).facts
+        facts = self._facts_with_skill_floors(level, owned)
+        archetypes = self._owned_archetypes(owned)
         legal = tuple(
             feature.ref
             for feature in self._features.values()
-            if self._eligible(feature, level, facts, owned, slots[slot_id])
+            if self._eligible(feature, level, facts, owned, archetypes, slots[slot_id])
         )
         recommended = tuple(dict.fromkeys(ref for ref in recommendations if ref in legal))
         return ChoiceOptions(legal, recommended)
@@ -369,6 +403,14 @@ class Progression:
         original = next((s for s in entry.selections if s.slot_id == request.slot_id), None)
         if original is None or original.feature.rule_id == request.replacement.rule_id:
             raise ValueError("retraining requires a different selection")
+        replaced = self._feature(original.feature)
+        if replaced.dedication and replaced.archetype_id is not None:
+            groups = self._owned_archetypes(self._replay(progress.history))
+            if any(
+                not feature.dedication
+                for feature in groups.get(replaced.archetype_id, ())
+            ):
+                raise ValueError("cannot retrain a dedication while its archetype feats are owned")
         index = request.acquisition_level - 1
         selections = tuple(
             replace(selection, feature=request.replacement) if selection == original else selection
@@ -390,6 +432,36 @@ class Progression:
             for refs in self._replay(progress.history).values()
             for ref in refs
         )
+
+    def effective_facts(self, progress: Progress) -> BuildFacts:
+        """Project reviewed build facts with the guaranteed ranks of acquired feats."""
+        return self._facts_with_skill_floors(progress.level, self._replay(progress.history))
+
+    def _facts_with_skill_floors(
+        self, level: int, owned: Mapping[str, list[FeatureRef]],
+    ) -> BuildFacts:
+        facts = self._plan(level).facts
+        skills = dict(facts.skills)
+        for refs in owned.values():
+            for floor in self._feature(refs[0]).skill_rank_floors:
+                if floor.minimum_level <= level:
+                    existing = skills.get(floor.skill)
+                    if existing is None or floor.rank > existing:
+                        skills[floor.skill] = floor.rank
+        return facts if tuple(skills.items()) == facts.skills else replace(
+            facts, skills=tuple(skills.items())
+        )
+
+    def _owned_archetypes(
+        self, owned: Mapping[str, list[FeatureRef]],
+    ) -> dict[str, list[Feature]]:
+        groups: dict[str, list[Feature]] = {}
+        for refs in owned.values():
+            feature = self._feature(refs[0])
+            if feature.archetype_id is not None:
+                # Each rule ID contributes at most one distinct choice.
+                groups.setdefault(feature.archetype_id, []).append(feature)
+        return groups
 
     def _plan(self, level: int) -> LevelPlan:
         _level(level)
@@ -426,20 +498,21 @@ class Progression:
         if not submitted <= slots.keys() or (not partial and submitted != slots.keys()):
             raise ValueError(f"wrong choice slots for level {entry.level}")
         for ref in plan.grants:
-            self._acquire(ref, entry.level, plan.facts, owned)
+            self._acquire(ref, entry.level, owned)
         for choice in entry.selections:
-            self._acquire(choice.feature, entry.level, plan.facts, owned, slots[choice.slot_id])
+            self._acquire(choice.feature, entry.level, owned, slots[choice.slot_id])
 
     def _acquire(
         self,
         ref: FeatureRef,
         level: int,
-        facts: BuildFacts,
         owned: dict[str, list[FeatureRef]],
         slot: ChoiceSlot | None = None,
     ) -> None:
         feature = self._feature(ref)
-        if not self._eligible(feature, level, facts, owned, slot):
+        facts = self._facts_with_skill_floors(level, owned)
+        archetypes = self._owned_archetypes(owned)
+        if not self._eligible(feature, level, facts, owned, archetypes, slot):
             raise ValueError(f"ineligible feature {ref.rule_id!r} at level {level}")
         owned.setdefault(ref.rule_id, []).append(ref)
 
@@ -449,8 +522,20 @@ class Progression:
         level: int,
         facts: BuildFacts,
         owned: dict[str, list[FeatureRef]],
+        archetypes: Mapping[str, list[Feature]],
         slot: ChoiceSlot | None,
     ) -> bool:
+        if feature.archetype_id is not None:
+            if feature.dedication:
+                if any(
+                    any(choice.dedication for choice in group)
+                    and (archetype_id == feature.archetype_id
+                         or sum(not choice.dedication for choice in group) < 2)
+                    for archetype_id, group in archetypes.items()
+                ):
+                    return False
+            elif not any(choice.dedication for choice in archetypes.get(feature.archetype_id, ())):
+                return False
         previous = owned.get(feature.ref.rule_id)
         return (
             feature.minimum_level <= level

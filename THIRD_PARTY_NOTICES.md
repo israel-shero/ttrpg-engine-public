@@ -41,8 +41,22 @@ works by Paizo Inc., including applicable publisher errata.
   Mark Seifter, Owen K.C. Stephens, Amber Stewart, Clark Valentine,
   Landon Winkler, and Linda Zayas-Palmer.
 
+- **Pathfinder Player Core 2**, © 2024 Paizo Inc., p. 183. Authors:
+  Amirali Attar Olyaee, Alexander Augunas, Brian Bauman, Joshua Birdsong,
+  Logan Bonner, Jason Bulmahn, James Case, Jessica Catalan, John Compton,
+  Paris Crenshaw, Jesse Decker, Eleanor Ferron, Fabby Garza Marroquín,
+  Steven Hammond, Sasha Laranoa Harving, Joan Hong, Nicolas Hozian,
+  Vanessa Hoskins, James Jacobs, Jason Keeley, Dustin Knight, Avi Kool,
+  Lyz Liddell, Nicolas Logue, Ron Lundeen, Patchen Mortimer, Stephen
+  Radney-MacFarland, Jessica Redekop, Mikhail Rekun, Alex Riggs, David N.
+  Ross, Michael Sayre, Mark Seifter, Owen K.C. Stephens, Jason Tondro,
+  Clark Valentine, Andrew White, Landon Winkler, and Tonya Woldridge.
+  The Acrobat pilot adapts selected feat mechanics, not descriptive text
+  or the mixed-source Archives of Nethys archetype listing.
+
 [Player Core](https://store.paizo.com/pathfinder-player-core-pdf/) ·
 [GM Core](https://store.paizo.com/pathfinder-gm-core-pdf/) ·
+[Player Core 2](https://store.paizo.com/pathfinder-player-core-2/) ·
 [Official FAQ and errata](https://paizo.com/pathfinder/faq/)
 
 ## Reserved Material and other sources
