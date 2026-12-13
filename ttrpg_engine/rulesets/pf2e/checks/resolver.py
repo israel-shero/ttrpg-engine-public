@@ -14,7 +14,7 @@ Rules provenance:
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from ttrpg_engine.randomness import roll_dice
@@ -171,6 +171,16 @@ def _apply_natural_adjustment(
         new_idx = max(0, idx - 1)
         return _DEGREE_ORDER[new_idx], new_idx - idx
     return base_degree, 0
+
+
+def retarget_pf2e_check(receipt: PF2eCheckReceipt, *, dc: int) -> PF2eCheckReceipt:
+    """Apply a changed DC to the same rolled check, retaining all dice evidence."""
+    if type(dc) is not int or not 0 <= dc <= 200:
+        raise PF2eCheckError("DC must be an integer in [0, 200]")
+    base_degree = _base_degree_of_success(receipt.total, dc)
+    degree, adjustment = _apply_natural_adjustment(base_degree, receipt.selected_die)
+    return replace(receipt, dc=dc, base_degree=base_degree, final_degree=degree,
+                   natural_adjustment=adjustment)
 
 
 def resolve_pf2e_check(

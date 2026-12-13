@@ -98,11 +98,13 @@ class Fighter:
     shield_raised: bool = False
     shield_block: bool = False
     shield_ac_bonus: int = 2
+    reactive_shield: bool = False
 
     def __post_init__(self) -> None:
         require(type(self.hp) is int and self.hp >= 0
                 and type(self.speed) is int and self.speed >= 0
                 and type(self.shield_raised) is bool and type(self.shield_block) is bool
+                and type(self.reactive_shield) is bool
                 and type(self.shield_ac_bonus) is int and 0 <= self.shield_ac_bonus <= 4
                 and all(bool(IDENTIFIER.fullmatch(key)) for key in self.weapons),
                 "invalid combatant profile")
