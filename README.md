@@ -15,7 +15,8 @@ rules profile includes ORC Licensed Material; see [third-party notices](THIRD_PA
 
 This edition includes supported Remaster checks, ordinary melee combat,
 magic, exploration and persistence, plus opt-in [Acrobat](docs/acrobat-pilot.md)
-and [Bastion](docs/bastion-pilot.md) pilots.
+and [Bastion](docs/bastion-pilot.md) pilots. The [Player Core 2 coverage report](docs/player-core-2-coverage.md)
+tracks reviewed mechanics and what is still missing.
 Older rule modules and their matching
 rehearsals are withheld. Start with a synthetic campaign; do not import a
 private campaign database into this release preview.
