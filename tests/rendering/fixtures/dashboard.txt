@@ -1,0 +1,20 @@
+Tactical map
+Grid coordinates (x, y). 5 ft per square.
+.  Floor
+D  Difficult terrain
+W  Wall
+L  Low barrier (standard cover terrain)
+#  Visible combatant
+
+Visible cells
+(0, 0)  .  #1
+(1, 0)  L  #2
+(2, 0)  W
+(0, 1)  .
+(1, 1)  D
+(2, 1)  .
+
+Visible combatants
+#1 Scout & friend at (0, 0)
+#2 Ally <2> at (1, 0) [Frightened 1, Slowed 1]
+Visible initiative order · #2, #1

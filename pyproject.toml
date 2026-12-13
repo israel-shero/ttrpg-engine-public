@@ -1,0 +1,25 @@
+[project]
+name = "ttrpg-engine"
+version = "0.0.1"
+description = "Auditable tabletop campaign mechanics"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.mypy]
+python_version = "3.11"
+check_untyped_defs = true
+
+[tool.coverage.run]
+branch = true
+source = ["ttrpg_engine", "tools.dispatch"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 85
